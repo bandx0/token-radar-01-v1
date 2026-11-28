@@ -1,9 +1,12 @@
-// Token Radar v1 — the value model, fitted from the snapshot's own live-token peers.
+// Token Radar v1.1 — the value model, fitted from the snapshot's own live-token peers.
 //
 // Everything here is computed from the sealed snapshot at run time; no protocol name is ever
 // special-cased and no coefficient is typed in by hand. The peers are the protocols whose token
-// already trades with a positive market cap (128 of 758). Their cross-section is fitted, trimmed
-// and validated inside this file, and the fitted numbers are what the dashboard shows.
+// already trades with a positive market cap and whose category is a launch shape (94 of 758:
+// the CEX / Bridge / Canonical Bridge / Liquid Staking / Liquid Restaking categories are not
+// comparable launches, so they are left out of the fitting set, exactly as they are left out
+// of the ranked board). Their cross-section is fitted, trimmed and validated inside this file,
+// and the fitted numbers are what the dashboard shows.
 //
 //   log-log curve   log(mcap) = a + b * log(TVL), OLS, then two rounds of MAD trimming
 //                   (2.5 x 1.4826 x MAD) so the heavy outliers in mcap/TVL (mean 5.0, median
@@ -27,11 +30,25 @@
 //                   latest 30%) and leave-one-out over the trimmed peers, both reported as
 //                   median absolute log error, its multiple exp(med |log err|), and the share
 //                   of predictions within x2 and within x4 of the true market cap.
+//   launch shape    the ranked board holds launch-shape pre-token protocols ONLY: the house
+//                   watchlist rule's exclusions (CEX / Bridge / Canonical Bridge / Liquid
+//                   Staking / Liquid Restaking / Restaked BTC categories, versioned names,
+//                   wrapped/staked names, exchange-prefixed names) apply to every board row.
+//                   The 144 excluded-shape pre-token protocols are not ranked and carry no
+//                   implied value, no net $/hour and no farm verdict: they are accounted for
+//                   in the dashboard's "Set aside — not a launch" lane, with the reason and
+//                   the TVL shown. All 40 watchlist slugs are launch-shape by that rule, so
+//                   the board still covers the whole watchlist — and 198 rows in all.
 //
-// Farm economics use ONE labelled assumption, stated on the page: farmers together take 2% of
+// Farm economics use ONE labelled assumption, stated on the page: farmers together take 2.5% of
 // the implied value, split among an estimated farmer count of 2 * sqrt(TVL), clamped to
-// [200, 50,000]. Net $/hour = (2% * implied / farmers - farm cost) / farm hours. Verdicts:
+// [200, 50,000]. Net $/hour = (2.5% * implied / farmers - farm cost) / farm hours. Verdicts:
 // net/hr >= $4 FARM, >= $0 THIN, else SKIP — $4 an hour is the bar for an hour of clicking.
+// (v1 used a 2% share; the v1.1 peer refit roughly halves implied values — the excluded
+// CEX/bridge peers carried the curve's steep top end — so the share is recalibrated to 2.5%,
+// the smallest step that restores a discriminating verdict spread: at 2% only 3 of 198 rows
+// are FARM and even the rank-1 launch nets only +$1.41/h; at 2.5% the spread is 15 FARM /
+// 75 THIN / 108 SKIP. The share is an assumption, never data.)
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -123,7 +140,25 @@ export interface RadarRow {
   shape_note: string;
 }
 
-/** A live-token protocol: it already trades, so the board shows the market's own value. */
+/** A pre-token protocol the watchlist rule sets aside: no implied value, no farm verdict. */
+export interface SetAsideRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  chains: string[];
+  tvl_usd: number;
+  change_7d: number | null;
+  listed_at: string | null;
+  age_days: number | null;
+  reason: string;
+  note: string;
+}
+
+/** One set-aside reason and how many protocols it accounts for. */
+export interface SetAsideCount {
+  reason: string;
+  count: number;
+}
 export interface LiveRow {
   slug: string;
   name: string;
@@ -180,9 +215,12 @@ export interface RadarData {
   watchlist_size: number;
   board_size: number;
   live_size: number;
+  set_aside_size: number;
+  set_aside_counts: SetAsideCount[];
   model: FittedModel;
   rows: RadarRow[];
   live: LiveRow[];
+  set_aside: SetAsideRow[];
 }
 
 /** Why the snapshot is not one this model can score. */
@@ -194,8 +232,8 @@ export class SnapshotError extends Error {
 }
 
 const DAY_MS = 86_400_000;
-const MODEL_VERSION = 'radar-v1-fitted';
-const FARMERS_SHARE = 0.02;
+const MODEL_VERSION = 'radar-v1.1-launch-shape';
+const FARMERS_SHARE = 0.025;
 const GROWTH_FLOOR = -60;
 const GROWTH_CAP = 120;
 const UNKNOWN_AGE_DAYS = 365;
@@ -237,21 +275,20 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 // The watchlist rule's own exclusions (input/README.md): a protocol in one of these categories,
 // a versioned pool, or a wrapped/staked product of a token that already trades is not a launch
 // candidate — WBTC is Bitcoin on Ethereum, Binance staked ETH is ETH in a staking product.
-// The board still ranks every pre-token protocol by implied value; the launch shape only
-// decides whether farming it makes sense, so a high-value exchange can rank first and still
-// carry a SKIP verdict with its reason stated.
+// v1.1 applies the rule to the ranked board itself: an excluded shape is never ranked, never
+// given an implied value or a farm verdict — it is set aside, with its reason stated.
 const EXCLUDED_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX']);
 const VERSIONED_NAME = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPED_WORD = /\b(wrapped|staked|staking)\b/i;
 const EXCHANGE_PREFIX = /^(Binance|Coinbase|Bybit|Kraken|Bitget|OKX|Bitfinex|Gemini)\b/;
 
 /** Whether a protocol has a launch shape under the watchlist rule, and why not when it does not. */
-export function launchShape(p: SnapshotProtocol): { shape: 'eligible' | 'excluded'; note: string } {
-  if (EXCLUDED_CATEGORIES.has(p.category ?? '')) return { shape: 'excluded', note: `category ${p.category} is not a launch shape under the watchlist rule` };
-  if (VERSIONED_NAME.test(p.name)) return { shape: 'excluded', note: 'versioned pool of another protocol' };
-  if (WRAPPED_WORD.test(p.name)) return { shape: 'excluded', note: 'wrapped or staked product of a token that already trades' };
-  if (EXCHANGE_PREFIX.test(p.name)) return { shape: 'excluded', note: 'exchange product, not a protocol launch' };
-  return { shape: 'eligible', note: '' };
+export function launchShape(p: SnapshotProtocol): { shape: 'eligible' | 'excluded'; note: string; reason: string } {
+  if (EXCLUDED_CATEGORIES.has(p.category ?? '')) return { shape: 'excluded', note: `category ${p.category} is not a launch shape under the watchlist rule`, reason: p.category ?? 'excluded category' };
+  if (VERSIONED_NAME.test(p.name)) return { shape: 'excluded', note: 'versioned pool of another protocol', reason: 'versioned' };
+  if (WRAPPED_WORD.test(p.name)) return { shape: 'excluded', note: 'wrapped or staked product of a token that already trades', reason: 'wrapped / staked product' };
+  if (EXCHANGE_PREFIX.test(p.name)) return { shape: 'excluded', note: 'exchange product, not a protocol launch', reason: 'exchange product' };
+  return { shape: 'eligible', note: '', reason: '' };
 }
 
 /** Ordinary least squares for y = a + b*x; returns [a, b]. */
@@ -363,7 +400,11 @@ function validationSummary(errors: number[], nTrain: number): ValidationRun {
 
 /** Fit the model on the live peers and validate it twice, all inside this run. */
 function fitAndValidate(snapshot: Snapshot): { fit: Fit; trimmed: SnapshotProtocol[]; peers: number; model: FittedModel } {
-  const peers = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+  // Peer refit (v1.1): the fitting set is launch-shape live peers only. CEX / Bridge /
+  // Canonical Bridge / Liquid Staking / Liquid Restaking protocols are not comparable
+  // launches — their mcap/TVL record would bend the curve and the category table toward
+  // exchange and bridge economics. On this snapshot that leaves 94 of the 128 peers.
+  const peers = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && !EXCLUDED_CATEGORIES.has(p.category ?? ''));
   // Two rounds of MAD trimming on the log-log residuals, so the mcap/TVL outliers cannot
   // drag the curve: the live multiple's mean is 5.0 against a median of 0.205.
   let kept = peers;
@@ -524,7 +565,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   ];
 }
 
-/** Farm economics under the one labelled assumption: farmers take 2% of implied value.
+/** Farm economics under the one labelled assumption: farmers take 2.5% of implied value.
  * Cost counts gas and fees only — the farm capital is locked in the position, not spent. */
 export function farmEconomics(p: SnapshotProtocol, implied: number, steps: FarmStep[], age: number | null): { netPerHour: number; verdict: 'FARM' | 'THIN' | 'SKIP'; costUsd: number; hours: number } {
   const costUsd = steps.reduce((s, st) => s + st.cost_usd, 0) + 2 * Math.ceil(holdDaysFor(age) / 7);
@@ -536,23 +577,23 @@ export function farmEconomics(p: SnapshotProtocol, implied: number, steps: FarmS
   return { netPerHour: round4(netPerHour), verdict, costUsd, hours: round4(hours) };
 }
 
-/** The protocols the board ranks: every pre-token protocol, strongest implied value first. */
+/** The protocols the board ranks: launch-shape pre-token protocols only, strongest implied value first.
+ * Every excluded-shape pre-token protocol is set aside, never ranked: a CEX, a bridge, a
+ * wrapped or staked product has no token launch to farm, so ranking it first with a SKIP
+ * verdict would be incoherent — the board's rank 1 must be a real launch candidate. */
 export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const { fit, peers, model } = fitAndValidate(snapshot);
   const { odds, global } = tokenOdds(snapshot);
   model.global_token_odds = round4(global);
   const watch = new Set(snapshot.watchlist);
   const pre = snapshot.protocols.filter(isPreToken);
-  const scored = pre.map((p) => {
+  const eligible = pre.filter((p) => launchShape(p).shape === 'eligible');
+  const scored = eligible.map((p) => {
     const m = impliedUnder(fit, p, snapshot.as_of);
     const steps = farmSteps(p, m.age);
     const econ = farmEconomics(p, m.implied, steps, m.age);
     const shape = launchShape(p);
-    // Value and farmability are different questions: a high implied value on an excluded
-    // shape (an exchange, a bridge, a wrapped product) is still ranked, but farming it
-    // for a launch makes no sense, so its verdict is SKIP with the reason stated.
-    const verdict = shape.shape === 'excluded' ? 'SKIP' : econ.verdict;
-    return { p, m, steps, econ, shape, verdict };
+    return { p, m, steps, econ, shape, verdict: econ.verdict };
   });
   scored.sort((a, b) => b.m.implied - a.m.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   const board: BoardRow[] = scored.map((s, i) => ({
@@ -598,6 +639,30 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       change_7d: p.change_7d,
       mcap_tvl: p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 ? round4(p.mcap_usd / p.tvl_usd) : null,
     }));
+  // Set aside: every excluded-shape pre-token protocol, largest TVL first, with the reason
+  // it is not a launch — and nothing else. No implied value, no net $/hour, no farm verdict:
+  // those numbers would imply a launch worth farming where there is none.
+  const setAside: SetAsideRow[] = pre
+    .filter((p) => launchShape(p).shape === 'excluded')
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1))
+    .map((p) => {
+      const shape = launchShape(p);
+      return {
+        slug: p.slug,
+        name: p.name,
+        category: p.category,
+        chains: p.chains.slice(0, 2),
+        tvl_usd: p.tvl_usd,
+        change_7d: p.change_7d,
+        listed_at: p.listed_at,
+        age_days: ageDays(snapshot.as_of, p.listed_at),
+        reason: shape.reason,
+        note: shape.note,
+      };
+    });
+  const setAsideCounts: SetAsideCount[] = [...setAside.reduce((m, r) => m.set(r.reason, (m.get(r.reason) ?? 0) + 1), new Map<string, number>())]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1));
   const rows: RadarRow[] = board.map((r) => {
     const p = pre.find((x) => x.slug === r.slug)!;
     const steps = farmSteps(p, r.age_days);
@@ -635,9 +700,12 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist_size: snapshot.watchlist.length,
     board_size: board.length,
     live_size: live.length,
+    set_aside_size: setAside.length,
+    set_aside_counts: setAsideCounts,
     model,
     rows,
     live,
+    set_aside: setAside,
   };
   void peers;
   return { board, radar };
@@ -691,6 +759,9 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   const slugs = new Set(board.map((r) => r.slug));
   const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
   if (missing.length > 0) return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
+  if (board.length < 100) return `the board holds ${board.length} rows, below the gate's 100-row floor`;
+  const excluded = board.filter((r) => r.launch_shape !== 'eligible');
+  if (excluded.length > 0) return `the board ranks ${excluded.length} excluded-shape protocol${excluded.length === 1 ? '' : 's'}: ${excluded.slice(0, 5).map((r) => r.slug).join(', ')}`;
   const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
   for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;
   for (let i = 1; i < board.length; i++) if (board[i]!.implied_value_usd > board[i - 1]!.implied_value_usd) return `row ${i + 1} outranks row ${i} on implied value`;
