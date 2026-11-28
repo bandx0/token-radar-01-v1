@@ -1,4 +1,4 @@
-// Token Radar v1.1 — the entrypoint (Node 22, standard library only).
+// Token Radar v1.2 — the entrypoint (Node 22, standard library only).
 //
 // Reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), fits the value
 // model from the snapshot's launch-shape live-token peers, writes the ranked board of the
@@ -6,11 +6,13 @@
 // the page, copies this repository's dashboard/ and screenshots/ to /output, and writes
 // /output/dossier.json with the vendored make.fun library. Deterministic: the same snapshot
 // bytes always produce the same output bytes — no clock, no randomness, no network anywhere
-// in this program. v1.1: the board is launch-shape only (198 rows); the 144 excluded-shape
-// pre-token protocols are set aside in the dashboard lane with reason + TVL, no implied value,
-// no net $/hour, no farm verdict; the peer fit excludes the CEX / Bridge / Liquid Staking
-// categories (94 peers); the farmers'-share assumption is recalibrated 2% -> 2.5% because the
-// refit roughly halves implied values and at 2% even the rank-1 launch nets only +$1.41/h.
+// in this program. v1.2: the value model is an ensemble (geometric mean of the fitted log-log
+// curve and the category median Mcap/TVL multiple), chosen by best walk-forward among three
+// candidates; every implied value carries a 68% confidence interval; token odds are a fitted
+// logistic score; farm cost/time are the sums of the steps' own costs/times with chain-
+// calibrated gas and the capital labelled locked, not a cost; the board is launch-shape only
+// (198 rows) with the 144 excluded-shape pre-token protocols set aside in the dashboard lane
+// and the farmers'-share sweep shown in the Model section.
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../kit/input/snapshot.json
 
@@ -94,10 +96,12 @@ const verdicts = { FARM: 0, THIN: 0, SKIP: 0 };
 for (const r of board) verdicts[r.verdict]++;
 const top3 = board.slice(0, 3).map((r) => `#${r.rank} ${r.slug} $${r.implied_value_usd.toLocaleString('en-US')}`).join(', ');
 const setAside = radar.set_aside_counts.map((c) => `${c.reason} ${c.count}`).join(', ');
+const candidatesLine = radar.model.candidates.map((c) => `${c.name} WF x${c.walk_forward.multiple} / LOO x${c.leave_one_out.multiple}${c.shipped ? ' (shipped)' : ''}`).join('; ');
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} launch-shape rows scored (${radar.set_aside_size} excluded-shape pre-token set aside: ${setAside}; ${radar.live_size} live set aside)\n` +
-    `token radar: fitted log(mcap) = ${radar.model.intercept} + ${radar.model.slope} x log(TVL) on ${radar.model.trimmed_peers} trimmed peers (of ${radar.model.peers}); ` +
-    `walk-forward x${radar.model.walk_forward.multiple}, leave-one-out x${radar.model.leave_one_out.multiple}\n` +
+    `token radar: shipped ${radar.model.candidates.find((c) => c.shipped)!.name} — log(mcap) = ${radar.model.intercept} + ${radar.model.slope} x log(TVL), category median multiple ${radar.model.global_median_multiple}, on ${radar.model.trimmed_peers} trimmed peers (of ${radar.model.peers}); ` +
+    `walk-forward x${radar.model.walk_forward.multiple}, leave-one-out x${radar.model.leave_one_out.multiple}, 68% CI sigma ${radar.model.ci_sigma}\n` +
+    `token radar: candidates — ${candidatesLine}\n` +
     `token radar: verdicts FARM ${verdicts.FARM} / THIN ${verdicts.THIN} / SKIP ${verdicts.SKIP}; top board: ${top3}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dash.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
