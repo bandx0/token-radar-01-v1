@@ -36,6 +36,7 @@ a{color:var(--accent2)}
 .valid h3{margin-bottom:6px}
 .valid table{width:100%;border-collapse:collapse}
 .valid td{padding:2px 0;color:var(--muted);white-space:normal;vertical-align:top} .valid td:last-child{text-align:right;color:var(--ink);font-family:var(--num);white-space:nowrap;padding-left:8px}
+.valid td.wrap{white-space:normal;text-align:left}
 .controls{display:flex;gap:10px;flex-wrap:wrap;align-items:end;background:var(--panel);border:1px solid var(--line);border-radius:var(--r2);padding:12px;margin-bottom:12px}
 .field{display:flex;flex-direction:column;gap:4px}
 .field label,.field>span{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}

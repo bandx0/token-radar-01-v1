@@ -1,6 +1,10 @@
 // Token Radar v1.2 — plain dashboard. Reads window.RADAR (written beside dashboard/ by
 // main.ts) and renders the board, filters, per-protocol detail, the set-aside lane and the
-// live-token lane. No network: every byte shown is in data.js. Farm steps are the same
+// live-token lane. No network: every byte shown is in data.js.
+// v1.3: nearest neighbors are launch-shape only (DATA.live carries the flag from the same
+// rule as the board); the Validation box states the fitted logistic odds instead of the
+// flat global share; the farmers count in the detail formula is explained
+// (2 x sqrt(TVL), capped at 50,000). Farm steps are the same
 // derivation main.ts writes to board.json (category, chains, TVL, age decide action, capital,
 // hold, cost, time — gas is chain-calibrated, and the header cost/time are the sums of the
 // steps). The ranked board is launch-shape pre-token only; the 144 excluded-shape
@@ -211,7 +215,7 @@
           el('tr', null, el('td', { text: 'Walk-forward (70% fit, 30% tested)' }), el('td', { text: 'median x' + m.walk_forward.multiple + ' · x2 ' + Math.round(m.walk_forward.within_x2 * 100) + '%' })),
           el('tr', null, el('td', { text: 'Leave-one-out (' + m.leave_one_out.n_test + ' peers)' }), el('td', { text: 'median x' + m.leave_one_out.multiple + ' · x2 ' + Math.round(m.leave_one_out.within_x2 * 100) + '%' })),
           el('tr', null, el('td', { text: 'Model shipped' }), el('td', { text: 'log(mcap) = ' + m.intercept + ' + ' + m.slope + ' x log(TVL)' })),
-          el('tr', null, el('td', { text: 'Token odds (global)' }), el('td', { text: Math.round(m.global_token_odds * 100) + '% of protocols record a token' }))))));
+          el('tr', null, el('td', { text: 'Token odds (fitted logistic)' }), el('td', { class: 'wrap', text: 'fitted logistic on log(TVL), age and category token-share — global base rate ' + Math.round(m.global_token_odds * 100) + '% of protocols record a token' }))))));
   }
   function controls() {
     var cats = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
@@ -420,28 +424,33 @@
         el('div', null, el('span', { class: 'sub', text: 'Farm time (active, sum of the steps)' }), el('b', { text: row.farm_hours.toFixed(2) + ' h' })),
         el('div', null, el('span', { class: 'sub', text: 'Capital locked' }), el('b', { text: '$' + row.farm_capital_usd + ' (returned, not a cost)' })),
         el('div', null, el('span', { class: 'sub', text: 'Assumption' }), el('b', { text: 'farmers take ' + (state.share * 100).toFixed(1) + '% of implied (board.json: 2.5%)' }))),
-      el('p', { class: 'sub', text: 'Expected value = token odds x share x implied / ' + farmersFor(row.tvl_usd).toLocaleString('en-US') + ' farmers. Verdict: net >= $4/h FARM, >= $0 THIN, else SKIP. The cost and time above are the sums of the 6 steps below — add them up and they match.' })));
+      el('p', { class: 'sub', text: 'Expected value = token odds x share x implied / ' + farmersFor(row.tvl_usd).toLocaleString('en-US') + ' farmers — the estimated farmers competing globally for this launch (2 × √TVL, capped at 50,000). Verdict: net >= $4/h FARM, >= $0 THIN, else SKIP. The cost and time above are the sums of the 6 steps below — add them up and they match.' })));
     dialog.appendChild(el('section', { class: 'detail-sec' },
       el('h3', { text: 'Farm plan — 6 steps, cost and time on each' }),
       el('ol', { class: 'steps' }, steps.map(function (s) {
         var at = s.indexOf(' Cost: ');
         return el('li', null, el('b', { text: at >= 0 ? s.slice(0, at) : s }), ' ', el('span', { class: 'cost', text: at >= 0 ? s.slice(at + 1) : '' }));
       }))));
-    // Nearest live neighbors: the 3 live-token protocols with a real market cap whose TVL
-    // is closest to this one's, same category first, then the closest of any category — real
-    // names, real market caps, so the implied value can be checked at a glance. Closeness
-    // is |ln(TVL ratio)|, with a small bonus (0.35, about 1.4x of TVL) for the same
-    // category, so a same-category protocol wins a near tie but a 200x-smaller one cannot.
+    // Nearest live neighbors: the 3 LAUNCH-SHAPE live-token protocols with a real market cap
+    // whose TVL is closest to this one's, same category first, then the closest of any
+    // category — real names, real market caps, so the implied value can be checked at a
+    // glance. A bridge, an exchange or a wrapped/staked product is not a launch, so it can
+    // never be a launch's nearest peer: the filter uses the same launch-shape flag as the
+    // board. Fewer than 3 launch-shape neighbors near this size: show what exists and say
+    // so in the caption — never pad with an excluded shape. Closeness is |ln(TVL ratio)|,
+    // with a small bonus (0.35, about 1.4x of TVL) for the same category, so a
+    // same-category protocol wins a near tie but a 200x-smaller one cannot.
     var closeness = function (l) {
       var d = Math.abs(Math.log(l.tvl_usd / row.tvl_usd));
       return l.category === row.category ? d - 0.35 : d;
     };
-    var neighbors = DATA.live.filter(function (l) { return l.mcap_usd !== null && l.mcap_usd > 0; })
+    var neighbors = DATA.live.filter(function (l) { return l.mcap_usd !== null && l.mcap_usd > 0 && l.launch_shape === 'eligible'; })
       .sort(function (a, b) { return closeness(a) - closeness(b); }).slice(0, 3);
     if (neighbors.length) {
+      var neighborNote = neighbors.length < 3 ? ' Only ' + neighbors.length + ' launch-shape live protocol' + (neighbors.length === 1 ? '' : 's') + ' trade' + (neighbors.length === 1 ? 's' : '') + ' near this size.' : '';
       dialog.appendChild(el('section', { class: 'detail-sec' },
         el('h3', { text: 'Nearest live neighbors — the closest TVLs that already trade' }),
-        el('p', { class: 'sub', text: 'If ' + row.name + ' is worth ' + fmtUsd(row.implied_value_usd) + ', these are the live protocols nearest its size. Their market caps are facts, not models.' }),
+        el('p', { class: 'sub', text: 'If ' + row.name + ' is worth ' + fmtUsd(row.implied_value_usd) + ', these are the launch-shape live protocols nearest its size — exchanges, bridges and wrapped or staked products are excluded, as on the board. Their market caps are facts, not models.' + neighborNote }),
         el('table', { class: 'comps' }, el('tbody', null, neighbors.map(function (l) {
           return el('tr', null, el('td', { text: l.name }), el('td', { class: 'num', text: fmtUsd(l.tvl_usd) }), el('td', { class: 'num', text: fmtUsd(l.mcap_usd) }), el('td', { class: 'num', text: l.mcap_tvl === null ? 'n/a' : l.mcap_tvl.toFixed(2) + 'x' }));
         })))));

@@ -34,6 +34,11 @@
 //     slider (0.5%–5%) that recomputes net $/hour and verdicts live as a view control;
 //     board.json stays computed at 2.5%.
 //
+//   v1.3 changes, from the Gemini Neon High review of v1.2:
+//   - The detail view's nearest live neighbors are launch-shape only: LiveRow now carries
+//     the launch-shape flag from the same rule as the board, so a bridge, a CEX or a
+//     wrapped/staked product can never appear as a launch's "nearest peers".
+//
 //   log-log curve   log(mcap) = a + b * log(TVL), OLS, then two rounds of MAD trimming
 //                   (2.5 x 1.4826 x MAD) so the heavy outliers in mcap/TVL (mean 5.0, median
 //                   0.205) cannot drag the curve. Fitted on this snapshot: a ~ 8.2, b ~ 0.44.
@@ -188,6 +193,8 @@ export interface LiveRow {
   mcap_usd: number | null;
   change_7d: number | null;
   mcap_tvl: number | null;
+  /** The watchlist rule's launch shape: the detail view's nearest neighbors show eligible rows only. */
+  launch_shape: 'eligible' | 'excluded';
 }
 
 /** One validation run's numbers: median absolute log error and its multiple. */
@@ -1026,6 +1033,7 @@ export function buildBoard(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       mcap_usd: p.mcap_usd,
       change_7d: p.change_7d,
       mcap_tvl: p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 ? round4(p.mcap_usd / p.tvl_usd) : null,
+      launch_shape: launchShape(p).shape,
     }));
   // Set aside: every excluded-shape pre-token protocol, largest TVL first, with the reason
   // it is not a launch — and nothing else. No implied value, no net $/hour, no farm verdict:
